@@ -122,7 +122,8 @@ if (-not (Test-Path -LiteralPath $configFile -PathType Leaf)) {
 }
 
 $rawLines = [System.IO.File]::ReadAllLines($configFile, [System.Text.Encoding]::UTF8)
-$validSkills = New-Object System.Collections.Generic.List[string]
+$validEntries = New-Object System.Collections.Generic.List[hashtable]
+$validSkillNames = New-Object System.Collections.Generic.List[string]
 $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 $skippedCount = 0
 
@@ -131,24 +132,35 @@ foreach ($line in $rawLines) {
     if ([string]::IsNullOrWhiteSpace($cleaned)) {
         continue
     }
-    if (-not $seen.Add($cleaned)) {
+    $parts = $cleaned -split '\s+'
+    $skillName = $parts[0]
+    $enableAuto = $false
+    if ($parts.Count -ge 2) {
+        if ($parts.Count -eq 2 -and $parts[1].Equals('auto', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $enableAuto = $true
+        } else {
+            Write-Host "  [警告] 未识别的标记，将按默认手动触发处理: $cleaned" -ForegroundColor Yellow
+        }
+    }
+    if (-not $seen.Add($skillName)) {
         continue
     }
-    if ($cleaned -notmatch $namePattern) {
-        Write-Host "  [跳过] 技能名称格式无效: $cleaned" -ForegroundColor Yellow
+    if ($skillName -notmatch $namePattern) {
+        Write-Host "  [跳过] 技能名称格式无效: $skillName" -ForegroundColor Yellow
         $skippedCount++
         continue
     }
-    $skillMd = Join-Path (Join-Path $skillsSourceDir $cleaned) 'SKILL.md'
+    $skillMd = Join-Path (Join-Path $skillsSourceDir $skillName) 'SKILL.md'
     if (-not (Test-Path -LiteralPath $skillMd -PathType Leaf)) {
-        Write-Host "  [跳过] 未找到技能或缺少 SKILL.md: $cleaned" -ForegroundColor Yellow
+        Write-Host "  [跳过] 未找到技能或缺少 SKILL.md: $skillName" -ForegroundColor Yellow
         $skippedCount++
         continue
     }
-    $validSkills.Add($cleaned)
+    $validEntries.Add(@{ Name = $skillName; Auto = $enableAuto })
+    $validSkillNames.Add($skillName)
 }
 
-Write-Host "有效技能数: $($validSkills.Count)（跳过: $skippedCount）"
+Write-Host "有效技能数: $($validSkillNames.Count)（跳过: $skippedCount）"
 Write-Host ''
 
 # 3. 读取上次由本脚本同步的技能列表，计算需要移除的项
@@ -167,13 +179,14 @@ if (Test-Path -LiteralPath $stateFile -PathType Leaf) {
 
 $toRemove = New-Object System.Collections.Generic.List[string]
 foreach ($oldName in $previousSkills) {
-    if (-not ($validSkills -contains $oldName)) {
+    if (-not ($validSkillNames -contains $oldName)) {
         $toRemove.Add($oldName)
     }
 }
 
 # 4. 同步到 Antigravity 与 Codex
 Write-Host '[3/4] 正在同步技能到目标目录...' -ForegroundColor Cyan
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $removedDirCount = 0
 foreach ($t in $targets) {
     Write-Host "-> 目标: $($t.Name) ($($t.Path))"
@@ -181,14 +194,34 @@ foreach ($t in $targets) {
         New-Item -ItemType Directory -Path $t.Path -Force | Out-Null
     }
 
-    foreach ($name in $validSkills) {
+    foreach ($entry in $validEntries) {
+        $name = $entry.Name
         $src = Join-Path $skillsSourceDir $name
         $dst = Join-Path $t.Path $name
         if (Test-Path -LiteralPath $dst) {
             Remove-Item -LiteralPath $dst -Recurse -Force
         }
         Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force
-        Write-Host "  [同步] $name -> $($t.Name)" -ForegroundColor Green
+
+        if ($entry.Auto) {
+            $dstSkillMd = Join-Path $dst 'SKILL.md'
+            if (Test-Path -LiteralPath $dstSkillMd -PathType Leaf) {
+                $mdText = [System.IO.File]::ReadAllText($dstSkillMd, [System.Text.Encoding]::UTF8)
+                $mdUpdated = [regex]::Replace($mdText, '(?m)^disable-model-invocation:\s*true(\r?)$', 'disable-model-invocation: false$1')
+                [System.IO.File]::WriteAllText($dstSkillMd, $mdUpdated, $utf8NoBom)
+            }
+
+            $dstOpenAiYaml = Join-Path (Join-Path $dst 'agents') 'openai.yaml'
+            if (Test-Path -LiteralPath $dstOpenAiYaml -PathType Leaf) {
+                $yamlText = [System.IO.File]::ReadAllText($dstOpenAiYaml, [System.Text.Encoding]::UTF8)
+                $yamlUpdated = [regex]::Replace($yamlText, '(?m)^(\s*)allow_implicit_invocation:\s*false(\r?)$', '${1}allow_implicit_invocation: true$2')
+                [System.IO.File]::WriteAllText($dstOpenAiYaml, $yamlUpdated, $utf8NoBom)
+            }
+
+            Write-Host "  [同步] $name -> $($t.Name) [已开启自动触发]" -ForegroundColor Cyan
+        } else {
+            Write-Host "  [同步] $name -> $($t.Name)" -ForegroundColor Green
+        }
     }
 
     foreach ($name in $toRemove) {
@@ -207,13 +240,12 @@ Write-Host '[4/4] 正在记录已同步状态...' -ForegroundColor Cyan
 if (-not (Test-Path -LiteralPath $stateDir -PathType Container)) {
     New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
 }
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-[System.IO.File]::WriteAllLines($stateFile, $validSkills.ToArray(), $utf8NoBom)
+[System.IO.File]::WriteAllLines($stateFile, $validSkillNames.ToArray(), $utf8NoBom)
 
 Write-Host ''
 Write-Host '========================================' -ForegroundColor Cyan
 Write-Host '同步完成！' -ForegroundColor Green
-Write-Host "  已同步技能: $($validSkills.Count) 个（每个目标目录）"
+Write-Host "  已同步技能: $($validSkillNames.Count) 个（每个目标目录）"
 Write-Host "  已移除技能: $($toRemove.Count) 个（共清理 $removedDirCount 个目录）"
 Write-Host "  跳过无效项: $skippedCount 个"
 Write-Host ''

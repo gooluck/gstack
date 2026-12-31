@@ -3,22 +3,21 @@
 #   - 每行写一个技能名称（对应 skills/<名称>/ 目录），空行和 # 开头的注释会被忽略。
 #   - 想新增技能：删掉对应行前面的 "# "，保存后双击 sync-skills.bat 即可。
 #   - 想卸载技能：在对应行前面加上 "# "（或直接删除该行），保存后双击 sync-skills.bat 会自动移除。
+#   - 想让某技能默认自动触发：在技能名后面加上空格和 auto（例如：principle-boundary-discipline auto）。
 #   - 完整可用技能请查看 skills\ 目录。
 
 # === 当前已启用（高频精选） ===
 how
 why
-sharpen
+teach
+unslop
 architect
 tdd
-unslop
+blast-radius
+correct
+principle-boundary-discipline auto
+reframe
 bro
-
-# === 可选技能（去掉行首 "# " 即可启用） ===
-# interrogate              # 深度审查改动、找漏洞与边界问题
-# statechart               # 用状态机梳理复杂异步/UI流程
-# correct                  # 沉淀纠偏记录，避免 AI 重复犯错
-# reflect                  # 复盘近期改动与决策质量
-# automate-me              # 把重复手工步骤改造成脚本
-# typescript-best-practices # TypeScript 类型与工程规范
-# arena                    # 重大方案多视角评审（较重，按需开启）
+sharpen
+technical-writing
+principle-type-system-discipline auto
